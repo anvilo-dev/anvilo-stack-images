@@ -1,0 +1,33 @@
+# One image taken out of the registry, by its tag, with the parts and the signature that belong to it.
+name: remove
+run-name: remove ${{ inputs.recipe }}
+on:
+  workflow_dispatch:
+    inputs:
+      recipe: { description: Its tag, required: true, type: string }
+permissions: {}
+concurrency: { group: "build-${{ inputs.recipe }}" }
+jobs:
+  remove:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { packages: write }
+    steps:
+      - shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", RECIPE: "${{ inputs.recipe }}", OWNER_KIND: "${{ github.event.repository.owner.type }}" }
+        run: |
+          [[ "$RECIPE" =~ ^[0-9a-f]{64}$ ]] || { echo "not a tag of ours"; exit 1; }
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker buildx imagetools inspect "$image:$RECIPE" --format '{{json .Manifest}}' >index.json
+          at="users"; [ "$OWNER_KIND" != Organization ] || at="orgs"
+          package="$(jq -rn --arg name "${GITHUB_REPOSITORY#*/}" '$name | ascii_downcase | @uri')"
+          versions="/$at/$GITHUB_REPOSITORY_OWNER/packages/container/$package/versions"
+          gh api --paginate "$versions?per_page=100" | jq -s 'add' >all.json
+          # Its own row, each processor's, and the signature, which the registry keeps under the digest's name.
+          jq -r --slurpfile index index.json '($index[0]) as $i | ([$i.digest] + [$i.manifests[]?.digest]) as $ours
+            | ($ours | map(sub(":"; "-"))) as $signed
+            | .[] | select((.name | IN($ours[])) or any(.metadata.container.tags[]?; . as $t | any($signed[]; . as $s | $t | startswith($s)))) | .id' all.json >ids
+          [ -s ids ] || { echo "nothing under that tag"; exit 1; }
+          while read -r id; do gh api -X DELETE "$versions/$id"; done <ids

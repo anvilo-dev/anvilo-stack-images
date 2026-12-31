@@ -1,0 +1,106 @@
+# One image, by the SHA-256 of the Dockerfile it is built from, which is all this is told. The Dockerfile is fetched and checked against it.
+# A package's install scripts run in `build` and `test`, which hold no credential and no cache; what they made is published without being run again.
+name: build
+run-name: build ${{ inputs.recipe }}
+on:
+  workflow_dispatch:
+    inputs:
+      recipe: { description: The SHA-256 of its Dockerfile, required: true, type: string }
+permissions: {}
+concurrency: { group: "build-${{ inputs.recipe }}" }
+defaults: { run: { shell: bash } }
+env:
+  RECIPE: ${{ inputs.recipe }}
+  PORTAL: ${{ vars.PORTAL }}
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          [[ "$RECIPE" =~ ^[0-9a-f]{64}$ ]] || { echo "not a recipe"; exit 1; }
+          mkdir recipe && scripts/portal.sh GET "/api/v1/public-images/$RECIPE" -o recipe/Dockerfile
+          echo "$RECIPE  recipe/Dockerfile" | sha256sum -c -
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: recipe, path: recipe, retention-days: 1 }
+
+  build:
+    needs: fetch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, on: ubuntu-24.04 }
+          - { arch: arm64, on: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    # Public code is read with no token, so the token this job has reads nothing else.
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: recipe, path: recipe }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: |
+          echo "$RECIPE  recipe/Dockerfile" | sha256sum -c -
+          scripts/said.sh build docker buildx build --progress plain --no-cache --pull --provenance=false --sbom=false \
+            --platform "linux/${{ matrix.arch }}" --output "type=oci,dest=image.tar" recipe
+      - run: |
+          skopeo copy --quiet oci-archive:image.tar docker-daemon:stack:test
+          scripts/said.sh test scripts/test.sh stack:test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "image-${{ matrix.arch }}", path: image.tar, retention-days: 1, compression-level: 0 }
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "said-${{ matrix.arch }}", path: said, retention-days: 1, if-no-files-found: ignore }
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: { packages: write, id-token: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: image-*, path: images }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with: { cosign-release: v3.1.7 }
+      - env: { TOKEN: "${{ github.token }}" }
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          parts=()
+          for arch in amd64 arm64; do
+            digest="$(skopeo inspect --format '{{.Digest}}' "oci-archive:images/image-$arch/image.tar")"
+            skopeo copy --quiet --preserve-digests "oci-archive:images/image-$arch/image.tar" "docker://$image@$digest"
+            parts+=("$image@$digest")
+          done
+          docker buildx imagetools create --tag "$image:$RECIPE" "${parts[@]}"
+          digest="$(docker buildx imagetools inspect "$image:$RECIPE" --format '{{json .Manifest}}' | jq -r .digest)"
+          cosign sign --yes "$image@$digest"
+
+  report:
+    needs: [fetch, build, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: said-*, path: said, merge-multiple: true }
+      - env: { FETCH: "${{ needs.fetch.result }}", BUILD: "${{ needs.build.result }}", PUBLISH: "${{ needs.publish.result }}" }
+        run: |
+          step=publish
+          [ "$BUILD" = success ] || step='build'
+          [ ! -f said/test ] || step='test'
+          [ "$FETCH" = success ] || step=fetch
+          ok=false; [ "$PUBLISH" != success ] || ok=true
+          said=""; [ ! -f "said/$step" ] || said="$(tail -c 3000 "said/$step")"
+          jq -n --argjson ok "$ok" --arg step "$step" --arg said "$said" '{ok: $ok, step: $step, said: $said}' >body.json
+          scripts/portal.sh POST "/api/v1/public-images/$RECIPE/built" -H 'Content-Type: application/json' --data-binary @body.json
