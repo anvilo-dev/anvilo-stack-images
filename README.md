@@ -1,20 +1,46 @@
-# Stack images
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/anvilo-dev/anvilo-stack-images/main/.github/assets/banner-dark.svg">
+  <img alt="Anvilo Stack Images" src="https://raw.githubusercontent.com/anvilo-dev/anvilo-stack-images/main/.github/assets/banner-light.svg" width="100%">
+</picture>
 
-Images that Anvilo's runs start in on a Kubernetes cluster, which builds none itself. Each holds Ubuntu, some languages, the packages and tools a
-stack names, and the programs a run needs. None holds anybody's code, settings or secrets, or says who asked for it.
+Anvilo runs coding agents in your Kubernetes cluster. Stack Images give each run the languages, packages and tools your project needs, with no Dockerfile to write.
 
-- **Tag:** the SHA-256 of the Dockerfile it was built from. Two stacks that need the same things share one image.
-- **Built** by [build.yml](.github/workflows/build.yml), for amd64 and arm64. Its only input is that SHA-256. It fetches the Dockerfile, checks it against
-  the hash, builds it in a job that holds no credential, tests it as two ordinary users, and publishes it.
-- **Signed** without a stored key, by that workflow:
+Images never contain your code, settings, secrets or company name. The package and tool names you add are public.
 
-  ```
-  cosign verify ghcr.io/OWNER/NAME:TAG --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    --certificate-identity https://github.com/OWNER/NAME/.github/workflows/build.yml@refs/heads/main
-  ```
+## Use
 
-- **Software in an image** keeps its own licence. Only software that may be redistributed goes in: Ubuntu's `main` and `universe`, and npm packages
-  under an open-source licence.
-- **Removed** by [remove.yml](.github/workflows/remove.yml), when nobody has needed it for 90 days or it is taken back.
+Anvilo chooses and builds the image for you when you connect a cluster. To connect one, see [Anvilo Node](https://github.com/anvilo-dev/anvilo-node). You can also use an image of your own.
 
-Found something in an image that should not be public? Open an issue that says only the tag, and it is taken back.
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/anvilo-dev/anvilo-stack-images/main/.github/assets/how-it-works-dark.svg">
+  <img alt="Fetch, build, test, sign, then run on your cluster by digest" src="https://raw.githubusercontent.com/anvilo-dev/anvilo-stack-images/main/.github/assets/how-it-works-light.svg" width="100%">
+</picture>
+
+An image's tag is the SHA-256 of the Dockerfile it was built from. Projects with the same needs share one image.
+
+| Detail | Value |
+| --- | --- |
+| **Base** | Ubuntu 24.04, from a dated package snapshot reviewed monthly |
+| **Languages** | .NET, Go, Java, Node.js, PHP, Python, Ruby, Rust |
+| **Platforms** | `linux/amd64`, `linux/arm64` |
+| **Retention** | Deleted after 90 days without use, and rebuilt when needed |
+
+Images aren't scanned for vulnerabilities, and no SBOM is published yet.
+
+## Verify
+
+Images are signed with [Sigstore](https://www.sigstore.dev) by this repository's build workflow. Replace `<digest>` with the one your cluster runs.
+
+```sh
+cosign verify ghcr.io/anvilo-dev/anvilo-stack-images@sha256:<digest> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/anvilo-dev/anvilo-stack-images/.github/workflows/build.yml@refs/heads/main
+```
+
+## Support
+
+Email [support@anvilo.io](mailto:support@anvilo.io). Report vulnerabilities through our [security policy](https://github.com/anvilo-dev/anvilo-stack-images/blob/main/SECURITY.md), not a public issue.
+
+Software in an image keeps its own license.
