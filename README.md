@@ -43,4 +43,6 @@ cosign verify ghcr.io/anvilo-dev/anvilo-stack-images@sha256:<digest> \
 
 Email [support@anvilo.io](mailto:support@anvilo.io). Report vulnerabilities through our [security policy](https://github.com/anvilo-dev/anvilo-stack-images/blob/main/SECURITY.md), not a public issue.
 
-Software in an image keeps its own license.
+## License
+
+The files in this repository are licensed under the [Apache License 2.0](https://github.com/anvilo-dev/anvilo-stack-images/blob/main/LICENSE). Software in an image keeps its own license.
